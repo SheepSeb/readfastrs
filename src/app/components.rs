@@ -47,6 +47,10 @@ pub fn SpeedReader() -> impl IntoView {
     let interval_id = StoredValue::new(None::<i32>);
     let (show_preview, set_show_preview) = signal(false);
     let (preview_text, set_preview_text) = signal::<Option<String>>(None);
+    // Store word count for handlers in SpeedReaderControls
+    let (word_count, set_word_count) = signal(0);
+    // Store sections for navigation handlers
+    let sections_signal = RwSignal::new(Vec::<crate::app::models::Section>::new());
 
     view! {
         <div class="speed-reader-container">
@@ -56,8 +60,14 @@ pub fn SpeedReader() -> impl IntoView {
                 wpm=wpm
                 set_wpm=set_wpm
                 is_playing=is_playing
+                set_is_playing=set_is_playing
                 show_preview=show_preview
                 set_show_preview=set_show_preview
+                current_word_index=current_word_index
+                set_current_word_index=set_current_word_index
+                word_count=word_count
+                interval_id=interval_id
+                sections=sections_signal
             />
             <TextPreviewOverlay
                 show_preview=show_preview
@@ -94,6 +104,8 @@ pub fn SpeedReader() -> impl IntoView {
                     interval_id=interval_id
                     preview_text=preview_text
                     set_preview_text=set_preview_text
+                    set_word_count=set_word_count
+                    sections_signal=sections_signal
                 />
             </Suspense>
         </div>
@@ -113,7 +125,11 @@ fn SpeedReaderContent(
     interval_id: StoredValue<Option<i32>>,
     preview_text: ReadSignal<Option<String>>,
     set_preview_text: WriteSignal<Option<String>>,
+    set_word_count: WriteSignal<usize>,
+    sections_signal: RwSignal<Vec<crate::app::models::Section>>,
 ) -> impl IntoView {
+    // Mark unused parameters (handlers moved to SpeedReaderControls)
+    let _ = (set_current_word_index, is_playing, set_is_playing, interval_id, preview_text);
     // Wrap in Arc to share between multiple Memos
     let text_resource = Arc::new(text_resource);
     let text_resource_clone1 = text_resource.clone();
@@ -149,6 +165,17 @@ fn SpeedReaderContent(
         let words_vec = words.get();
         detect_sections(&words_vec)
     });
+    
+    // Update word count and sections in parent component
+    Effect::new(move |_| {
+        let words_vec = words.get();
+        set_word_count.set(words_vec.len());
+    });
+    
+    Effect::new(move |_| {
+        let sections_vec = sections.get();
+        sections_signal.set(sections_vec);
+    });
 
     // Find current section based on word index
     let current_section = Memo::new(move |_| {
@@ -182,26 +209,6 @@ fn SpeedReaderContent(
         }
     });
 
-    // Skip to next section
-    let skip_to_next_section = move |_: leptos::ev::MouseEvent| {
-        if let Some(next) = next_section.get() {
-            set_current_word_index.set(next.word_index);
-            stop_reading_if_playing(is_playing, interval_id, set_is_playing);
-        }
-    };
-
-    // Skip to previous section
-    let skip_to_prev_section = move |_: leptos::ev::MouseEvent| {
-        let sections_vec = sections.get();
-        let (current_section_idx, _) = current_section.get();
-
-        if current_section_idx > 0 {
-            let prev_section = &sections_vec[current_section_idx - 1];
-            set_current_word_index.set(prev_section.word_index);
-            stop_reading_if_playing(is_playing, interval_id, set_is_playing);
-        }
-    };
-
     let current_word = Memo::new(move |_| {
         let words_vec = words.get();
         let idx = current_word_index.get();
@@ -225,67 +232,6 @@ fn SpeedReaderContent(
         // Find the center character (or slightly left of center for even-length words)
         Some(len / 2)
     });
-
-    // Start/stop reading
-    let toggle_reading = move |_: leptos::ev::MouseEvent| {
-        if is_playing.get() {
-            // Stop
-            if let Some(id) = interval_id.get_value() {
-                let window = web_sys::window().unwrap();
-                window.clear_interval_with_handle(id);
-            }
-            interval_id.set_value(None);
-            set_is_playing.set(false);
-        } else {
-            // Start
-            let words_vec = words.get();
-            if current_word_index.get() >= words_vec.len() {
-                set_current_word_index.set(0);
-            }
-
-            let words_clone = words_vec.clone();
-            let set_idx = set_current_word_index.clone();
-            let set_playing = set_is_playing.clone();
-            let id_storage = interval_id.clone();
-            let current_word_index_clone = current_word_index.clone();
-
-            let delay_ms = (60_000.0 / wpm.get() as f64) as i32;
-
-            let closure = Closure::wrap(Box::new(move || {
-                let current = current_word_index_clone.get();
-                if current + 1 < words_clone.len() {
-                    set_idx.set(current + 1);
-                } else {
-                    // Finished
-                    set_playing.set(false);
-                    id_storage.set_value(None);
-                }
-            }) as Box<dyn FnMut()>);
-
-            let window = web_sys::window().unwrap();
-            let id = window
-                .set_interval_with_callback_and_timeout_and_arguments_0(
-                    closure.as_ref().unchecked_ref(),
-                    delay_ms,
-                )
-                .unwrap();
-
-            closure.forget(); // Keep the closure alive
-            interval_id.set_value(Some(id));
-            set_is_playing.set(true);
-        }
-    };
-
-    // Reset to beginning
-    let reset = move |_: leptos::ev::MouseEvent| {
-        set_current_word_index.set(0);
-        if let Some(id) = interval_id.get_value() {
-            let window = web_sys::window().unwrap();
-            window.clear_interval_with_handle(id);
-        }
-        interval_id.set_value(None);
-        set_is_playing.set(false);
-    };
 
     view! {
         <>
@@ -335,9 +281,117 @@ fn SpeedReaderControls(
     wpm: ReadSignal<u32>,
     set_wpm: WriteSignal<u32>,
     is_playing: ReadSignal<bool>,
+    set_is_playing: WriteSignal<bool>,
     show_preview: ReadSignal<bool>,
     set_show_preview: WriteSignal<bool>,
+    current_word_index: ReadSignal<usize>,
+    set_current_word_index: WriteSignal<usize>,
+    word_count: ReadSignal<usize>,
+    interval_id: StoredValue<Option<i32>>,
+    sections: RwSignal<Vec<crate::app::models::Section>>,
 ) -> impl IntoView {
+    // Toggle reading handler
+    let toggle_reading = move |_: leptos::ev::MouseEvent| {
+        if is_playing.get() {
+            // Stop
+            if let Some(id) = interval_id.get_value() {
+                let window = web_sys::window().unwrap();
+                window.clear_interval_with_handle(id);
+            }
+            interval_id.set_value(None);
+            set_is_playing.set(false);
+        } else {
+            // Start
+            let word_count_val = word_count.get();
+            if current_word_index.get() >= word_count_val {
+                set_current_word_index.set(0);
+            }
+
+            let set_idx = set_current_word_index.clone();
+            let set_playing = set_is_playing.clone();
+            let id_storage = interval_id.clone();
+            let current_word_index_clone = current_word_index.clone();
+            let word_count_clone = word_count.clone();
+
+            let delay_ms = (60_000.0 / wpm.get() as f64) as i32;
+
+            let closure = Closure::wrap(Box::new(move || {
+                let current = current_word_index_clone.get();
+                if current + 1 < word_count_clone.get() {
+                    set_idx.set(current + 1);
+                } else {
+                    // Finished
+                    set_playing.set(false);
+                    id_storage.set_value(None);
+                }
+            }) as Box<dyn FnMut()>);
+
+            let window = web_sys::window().unwrap();
+            let id = window
+                .set_interval_with_callback_and_timeout_and_arguments_0(
+                    closure.as_ref().unchecked_ref(),
+                    delay_ms,
+                )
+                .unwrap();
+
+            closure.forget(); // Keep the closure alive
+            interval_id.set_value(Some(id));
+            set_is_playing.set(true);
+        }
+    };
+    
+    // Reset handler
+    let reset = move |_: leptos::ev::MouseEvent| {
+        set_current_word_index.set(0);
+        if let Some(id) = interval_id.get_value() {
+            let window = web_sys::window().unwrap();
+            window.clear_interval_with_handle(id);
+        }
+        interval_id.set_value(None);
+        set_is_playing.set(false);
+    };
+    
+    // Skip to next section
+    let skip_to_next_section = move |_: leptos::ev::MouseEvent| {
+        let sections_vec = sections.get();
+        let current_idx = current_word_index.get();
+        
+        // Find current section
+        let current_section_idx = sections_vec
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, section)| section.word_index <= current_idx)
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+        
+        if current_section_idx + 1 < sections_vec.len() {
+            let next_section = &sections_vec[current_section_idx + 1];
+            set_current_word_index.set(next_section.word_index);
+            stop_reading_if_playing(is_playing, interval_id, set_is_playing);
+        }
+    };
+    
+    // Skip to previous section
+    let skip_to_prev_section = move |_: leptos::ev::MouseEvent| {
+        let sections_vec = sections.get();
+        let current_idx = current_word_index.get();
+        
+        // Find current section
+        let current_section_idx = sections_vec
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, section)| section.word_index <= current_idx)
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+        
+        if current_section_idx > 0 {
+            let prev_section = &sections_vec[current_section_idx - 1];
+            set_current_word_index.set(prev_section.word_index);
+            stop_reading_if_playing(is_playing, interval_id, set_is_playing);
+        }
+    };
     view! {
         <div class="speed-reader-controls">
             <input
@@ -368,24 +422,16 @@ fn SpeedReaderControls(
                     }
                 />
             </div>
-            <button on:click=move |_| {
-                // This will be handled by the content component
-            }>
+            <button on:click=toggle_reading>
                 {move || if is_playing.get() { "Pause" } else { "Play" }}
             </button>
-            <button on:click=move |_| {
-                // This will be handled by the content component
-            }>"Reset"</button>
+            <button on:click=reset>"Reset"</button>
             <button on:click=move |_| set_show_preview.set(!show_preview.get())>
                 {move || if show_preview.get() { "Hide Preview" } else { "Choose Start Point" }}
             </button>
             <div class="section-controls">
-                <button on:click=move |_| {
-                    // This will be handled by the content component
-                }>"← Prev Section"</button>
-                <button on:click=move |_| {
-                    // This will be handled by the content component
-                }>"Next Section →"</button>
+                <button on:click=skip_to_prev_section>"← Prev Section"</button>
+                <button on:click=skip_to_next_section>"Next Section →"</button>
             </div>
         </div>
     }
