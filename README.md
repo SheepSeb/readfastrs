@@ -1,5 +1,7 @@
 # readfastrs
 
+<img src="assets/favicon.svg" alt="readfastrs icon" width="32" height="32">
+
 **A fast, open-source speed reading application for academic papers and research PDFs.** Read arXiv papers and PDF documents faster using RSVP (Rapid Serial Visual Presentation) technology. Built with Rust and Leptos for high performance.
 
 ![readfastrs interface](assets/image.png)
